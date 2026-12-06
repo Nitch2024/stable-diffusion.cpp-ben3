@@ -116,6 +116,10 @@ model guide.
 - [RelayVSR](relay_vsr.md)
 - [SeedVR2](seedvr2.md)
 
+## Background removal
+
+- [BEN3](ben3.md)
+
 ## LoRAs, adapters, and auxiliary models
 
 - [ADetailer](adetailer.md)

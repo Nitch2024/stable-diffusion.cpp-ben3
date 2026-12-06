@@ -15,6 +15,7 @@
 #include "dgl/models/vision_encoder.h"
 #include "models/animatediff.h"
 #include "models/detail_detector.h"
+#include "models/matting.h"
 #include "models/diffusion_model.h"
 #include "models/latent_upscaler.h"
 #include "models/upscaler.h"
@@ -51,6 +52,8 @@ namespace sd::dgl {
                 return visit(value.as<models::ImageUpscaler>());
             case Kind::Detector:
                 return visit(value.as<models::DetailDetector>());
+            case Kind::Matting:
+                return visit(value.as<models::MattingModel>());
             default:
                 throw Error(SD_STATUS_TYPE_MISMATCH, "expected a model, got " + type_name(value.type()));
         }

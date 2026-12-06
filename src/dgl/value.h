@@ -53,7 +53,8 @@ namespace sd::dgl {
                       Function,
                       SamplingObserver,
                       Void,
-                      Bytes };
+                      Bytes,
+                      Matting };
 
     struct Type {
         Kind kind    = Kind::Any;
@@ -89,6 +90,8 @@ namespace sd::dgl {
     struct ObjectKind<ops::IPAdapterBindings> : std::integral_constant<Kind, Kind::IPAdapterBindings> {};
     template <>
     struct ObjectKind<models::DetailDetector> : std::integral_constant<Kind, Kind::Detector> {};
+    template <>
+    struct ObjectKind<models::MattingModel> : std::integral_constant<Kind, Kind::Matting> {};
     template <>
     struct ObjectKind<models::DiffusionModel> : std::integral_constant<Kind, Kind::Denoiser> {};
     template <>

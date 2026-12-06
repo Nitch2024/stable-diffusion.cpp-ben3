@@ -40,6 +40,7 @@ namespace sd::dgl {
             case Kind::LatentUpscaler:
             case Kind::Upscaler:
             case Kind::Detector:
+            case Kind::Matting:
                 return true;
             default:
                 return false;
@@ -119,6 +120,8 @@ namespace sd::dgl {
     std::string type_name(Type type) {
         if (type.kind == Kind::Bytes)
             return "bytes";
+        if (type.kind == Kind::Matting)
+            return "matting";
         static const char* names[] = {"any", "bool", "int", "number", "string", "upscaler", "detector", "list", "tensor", "dict", "denoiser", "text_encoder", "vae", "predictor", "control_net", "control_bindings", "ip_adapter_bindings", "vision_encoder", "audio_encoder", "audio_vae", "ip_adapter", "photomaker", "pulid", "pulid_bindings", "animatediff", "latent_upscaler", "rng"};
         if (type.kind == Kind::List)
             return "list<" + type_name({type.element}) + ">";

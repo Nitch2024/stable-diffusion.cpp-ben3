@@ -9,6 +9,7 @@
 #include "core/util.h"
 #include "dgl/context.h"
 #include "dgl/models/detail_detector.h"
+#include "dgl/models/matting.h"
 #include "dgl/models/upscaler.h"
 
 namespace sd::dgl {
@@ -66,6 +67,34 @@ namespace sd::dgl {
             return Value::object(std::move(model));
         };
         return prepared;
+    }
+
+    PreparedResource execute_load_matting(Values& args) {
+        PreparedResource prepared;
+        prepared.revision = nlohmann::json::object();
+        models::MattingParams params{
+            file_key(get_string(args, "path"), prepared.revision),
+            trim(get_string(args, "backend")),
+            trim(get_string(args, "params_backend")),
+            get_string(args, "linear_type") == "i8",
+        };
+        prepared.key  = {{"path", params.path}, {"backend", params.backend}, {"params_backend", params.params_backend}, {"linear_i8", params.linear_i8}};
+        prepared.load = [params = std::move(params)](ResourceLoadRequest& request) mutable {
+            auto model = request.context.make_model<models::MattingModel>(request.weights_key);
+            if (!model->init(std::move(params)))
+                throw std::runtime_error("matting model loading failed");
+            return Value::object(std::move(model));
+        };
+        return prepared;
+    }
+
+    Value execute_matting_predict(Values& args, RunState&) {
+        auto image = image_view(args.at("image"));
+        if (int64_t(image.width) * image.height > 64 * 1024 * 1024)
+            throw Error(SD_STATUS_OUT_OF_RANGE, "matting::predict requires an image of at most 64 megapixels");
+        auto mask = object<models::MattingModel>(args, "model")->predict(image, int(get_int(args, "size")));
+        std::unique_ptr<uint8_t, decltype(&free)> owner(mask.data, free);
+        return Value::object(copy_image(mask));
     }
 
 }  // namespace sd::dgl

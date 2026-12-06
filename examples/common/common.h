@@ -23,7 +23,7 @@ std::string argv_to_utf8(int index, const char** argv);
 #define BOOL_STR(b) ((b) ? "true" : "false")
 
 extern const char* const modes_str[];
-#define SD_ALL_MODES_STR "img_gen, vid_gen, convert, upscale, metadata, dgl"
+#define SD_ALL_MODES_STR "img_gen, vid_gen, convert, upscale, metadata, dgl, remove_bg"
 
 enum SDMode {
     IMG_GEN,
@@ -32,6 +32,7 @@ enum SDMode {
     UPSCALE,
     METADATA,
     DGL,
+    REMOVE_BG,
     MODE_COUNT
 };
 

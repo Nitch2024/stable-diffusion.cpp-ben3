@@ -275,6 +275,21 @@ int DGLModeParams::run(const SDContextParams& options,
         if (!file)
             throw std::runtime_error("cannot open program file");
         std::string source{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        return run_source(std::move(source), options, embed_metadata, callback, userdata, progress, log_callback);
+    } catch (const std::exception& error) {
+        LOG_ERROR("%s", error.what());
+        return 1;
+    }
+}
+
+int DGLModeParams::run_source(std::string source,
+                              const SDContextParams& options,
+                              bool embed_metadata,
+                              sd_generation_progress_cb_t callback,
+                              void* userdata,
+                              const sd_progress_options_t& progress,
+                              const LogCallbackRegistration& log_callback) const {
+    try {
         if (!script_args.empty())
             apply_dgl_args(source, script_args);
         if (check_only || download.autodl.value_or(false))

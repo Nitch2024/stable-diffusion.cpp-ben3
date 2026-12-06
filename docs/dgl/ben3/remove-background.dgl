@@ -1,0 +1,22 @@
+# version: 0.0.0
+# docs/models/ben3.md — remove an image background
+
+var {
+    model_path = "../models/matting/ben3.safetensors"
+
+    input_path = "input.png"
+    output_path = "cutout.png"
+    mask_path = "mask.png"
+
+    size = 1024
+}
+
+fn main() {
+    model = load_matting(model_path)
+    image = image::load(input_path, channels = 3)
+    mask = matting::predict(model, image, size = size)
+    cutout = tensor::concat([image, mask], axis = 0)
+    image::save(output_path, cutout)
+    image::save(mask_path, mask)
+    return { image = cutout, mask = mask }
+}

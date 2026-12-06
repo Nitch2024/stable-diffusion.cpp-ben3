@@ -42,6 +42,8 @@ struct SDCliParams {
     int compression_quality = 90;
     std::string image_path;
     std::string metadata_format = "text";
+    std::string mask_output_path;
+    int matting_size = 1024;
     DGLModeParams dgl;
 
     sd_log_level_t log_level = SD_LOG_INFO;
@@ -77,6 +79,11 @@ struct SDCliParams {
              0,
              &image_path},
             {"",
+             "--mask-output",
+             "remove_bg mode: also write the alpha mask to this path",
+             0,
+             &mask_output_path},
+            {"",
              "--metadata-format",
              "metadata output format, one of [text, json] (default: text)",
              0,
@@ -94,6 +101,10 @@ struct SDCliParams {
         };
 
         options.int_options = {
+            {"",
+             "--matting-size",
+             "remove_bg mode: square inference resolution, a multiple of 16 (default: 1024)",
+             &matting_size},
             {"",
              "--preview-interval",
              "preview interval: in each sampling pass, positive N updates every Nth denoiser step and -N previews only completed logical step N; 0 previews the final completed step of the first pass (base-resolution or high-noise). Default: 1",
@@ -593,6 +604,39 @@ int main(int argc, const char* argv[]) {
             return 1;
         print_utf8(stdout, output->c_str());
         return 0;
+    }
+
+    if (cli_params.mode == REMOVE_BG) {
+        static const char* remove_bg_script = R"(# version: 0.0.0
+var {
+    model_path = ""
+    input_path = ""
+    output_path = ""
+    size = 1024
+}
+
+fn main() {
+    model = load_matting(model_path)
+    image = image::load(input_path, channels = 3)
+    mask = matting::predict(model, image, size = size)
+    cutout = tensor::concat([image, mask], axis = 0)
+    image::save(output_path, cutout)
+    @MASK@
+    return { image = cutout, mask = mask }
+}
+)";
+        std::string source = remove_bg_script;
+        source.replace(source.find("@MASK@"), 6, cli_params.mask_output_path.empty() ? "" : "image::save(mask_path, mask)");
+        if (!cli_params.mask_output_path.empty())
+            source.insert(source.find("    size = 1024\n"), "    mask_path = \"\"\n");
+        DGLModeParams job;
+        job.script_args = {{"model_path", ctx_params.model_path},
+                           {"input_path", gen_params.init_image_path},
+                           {"output_path", cli_params.output_path},
+                           {"size", std::to_string(cli_params.matting_size)}};
+        if (!cli_params.mask_output_path.empty())
+            job.script_args.emplace("mask_path", cli_params.mask_output_path);
+        return job.run_source(std::move(source), ctx_params, false, nullptr, nullptr, progress_options, log_callback);
     }
 
     if (!ctx_params.esrgan_path.empty() && cli_params.mode != UPSCALE) {

@@ -17,6 +17,7 @@ enum class ModelComponent {
     LoRA,
     Upscaler,
     Detector,
+    Matting,
     LatentUpsampler,
     AnimateDiff,
     Count,
@@ -54,6 +55,8 @@ inline const char* model_component_name(ModelComponent component) {
             return "ESRGAN";
         case ModelComponent::Detector:
             return "YOLOv8";
+        case ModelComponent::Matting:
+            return "BEN3";
         case ModelComponent::LatentUpsampler:
             return "Latent upscaler";
         case ModelComponent::AnimateDiff:

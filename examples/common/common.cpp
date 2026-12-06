@@ -35,6 +35,7 @@ const char* const modes_str[] = {
     "upscale",
     "metadata",
     "dgl",
+    "remove_bg",
 };
 
 static void prepend_backend_assignment(std::string& spec, const char* assignment) {
@@ -2529,6 +2530,11 @@ bool SDGenerationParams::validate(SDMode mode) {
             LOG_ERROR("error: upscale mode needs an init image (--init-img)");
             return false;
         }
+    }
+
+    if (mode == REMOVE_BG && init_image_path.length() == 0) {
+        LOG_ERROR("error: remove_bg mode needs an input image (--init-img)");
+        return false;
     }
 
     if (mode == IMG_GEN || mode == VID_GEN) {

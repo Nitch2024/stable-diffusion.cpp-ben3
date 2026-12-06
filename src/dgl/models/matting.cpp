@@ -1,0 +1,247 @@
+#include "dgl/models/matting.h"
+
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cmath>
+#include <cstdlib>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "core/util.h"
+#include "model/matting/ben3.hpp"
+#include "model_loader.h"
+#include "model_manager.h"
+
+namespace sd::dgl::models {
+
+    static constexpr int lanczos_taps      = 8;
+    static constexpr int resize_coef_bits  = 11;
+    static constexpr int resize_coef_scale = 1 << resize_coef_bits;
+
+    struct LanczosAxis {
+        std::vector<int> index;
+        std::vector<int> weight;
+    };
+
+    // Matches OpenCV INTER_LANCZOS4 on 8-bit images, which the reference preprocessing uses.
+    static void lanczos4_coefficients(float x, float* coeffs) {
+        static const double s45      = 0.70710678118654752440084436210485;
+        static const double cs[8][2] = {{1, 0}, {-s45, -s45}, {0, 1}, {s45, -s45}, {-1, 0}, {s45, s45}, {0, -1}, {-s45, s45}};
+        const double pi              = 3.14159265358979323846;
+        if (x < FLT_EPSILON) {
+            for (int i = 0; i < lanczos_taps; ++i)
+                coeffs[i] = 0.f;
+            coeffs[3] = 1.f;
+            return;
+        }
+        float sum       = 0.f;
+        const double y0 = -(x + 3) * pi * 0.25;
+        const double s0 = std::sin(y0);
+        const double c0 = std::cos(y0);
+        for (int i = 0; i < lanczos_taps; ++i) {
+            const double y = -(x + 3 - i) * pi * 0.25;
+            coeffs[i]      = static_cast<float>((cs[i][0] * s0 + cs[i][1] * c0) / (y * y));
+            sum += coeffs[i];
+        }
+        sum = 1.f / sum;
+        for (int i = 0; i < lanczos_taps; ++i)
+            coeffs[i] *= sum;
+    }
+
+    static LanczosAxis lanczos4_axis(int source, int target) {
+        LanczosAxis axis;
+        axis.index.resize(static_cast<size_t>(target) * lanczos_taps);
+        axis.weight.resize(static_cast<size_t>(target) * lanczos_taps);
+        const double scale = static_cast<double>(source) / target;
+        for (int d = 0; d < target; ++d) {
+            float fx = static_cast<float>((d + 0.5) * scale - 0.5);
+            int sx   = static_cast<int>(std::floor(fx));
+            fx -= sx;
+            float coeffs[lanczos_taps];
+            lanczos4_coefficients(fx, coeffs);
+            for (int k = 0; k < lanczos_taps; ++k) {
+                const size_t slot  = static_cast<size_t>(d) * lanczos_taps + k;
+                axis.index[slot]   = std::clamp(sx + k - 3, 0, source - 1);
+                const float scaled = std::nearbyint(coeffs[k] * resize_coef_scale);
+                axis.weight[slot]  = static_cast<int>(std::clamp(scaled, -32768.f, 32767.f));
+            }
+        }
+        return axis;
+    }
+
+    static sd::Tensor<float> make_ben3_input(const sd::Image& image, int size) {
+        static const float mean[3] = {0.485f, 0.456f, 0.406f};
+        static const float stdv[3] = {0.229f, 0.224f, 0.225f};
+        const int width            = static_cast<int>(image.width);
+        const int height           = static_cast<int>(image.height);
+        const int channels         = static_cast<int>(image.channel);
+        const auto columns         = lanczos4_axis(width, size);
+        const auto rows            = lanczos4_axis(height, size);
+
+        // Planar [3][height][size] so the vertical pass reads contiguous rows.
+        std::vector<int> horizontal(static_cast<size_t>(height) * size * 3);
+        for (int y = 0; y < height; ++y) {
+            const uint8_t* line = image.data + static_cast<size_t>(y) * width * channels;
+            for (int x = 0; x < size; ++x) {
+                const int* index  = columns.index.data() + static_cast<size_t>(x) * lanczos_taps;
+                const int* weight = columns.weight.data() + static_cast<size_t>(x) * lanczos_taps;
+                for (int c = 0; c < 3; ++c) {
+                    const uint8_t* source = line + (channels < 3 ? 0 : c);
+                    int sum               = 0;
+                    for (int k = 0; k < lanczos_taps; ++k)
+                        sum += source[static_cast<size_t>(index[k]) * channels] * weight[k];
+                    horizontal[(static_cast<size_t>(c) * height + y) * size + x] = sum;
+                }
+            }
+        }
+
+        sd::Tensor<float> input({size, size, 3, 1});
+        constexpr int shift     = resize_coef_bits * 2;
+        constexpr int64_t round = int64_t(1) << (shift - 1);
+        std::vector<int64_t> accum(static_cast<size_t>(size));
+        for (int c = 0; c < 3; ++c) {
+            for (int y = 0; y < size; ++y) {
+                std::fill(accum.begin(), accum.end(), 0);
+                for (int k = 0; k < lanczos_taps; ++k) {
+                    const size_t slot = static_cast<size_t>(y) * lanczos_taps + k;
+                    const int* row    = horizontal.data() + (static_cast<size_t>(c) * height + rows.index[slot]) * size;
+                    const int64_t w   = rows.weight[slot];
+                    for (int x = 0; x < size; ++x)
+                        accum[x] += row[x] * w;
+                }
+                float* out = input.data() + (static_cast<size_t>(c) * size + y) * size;
+                for (int x = 0; x < size; ++x) {
+                    const int value = static_cast<int>(std::clamp<int64_t>((accum[x] + round) >> shift, 0, 255));
+                    out[x]          = (value / 255.f - mean[c]) / stdv[c];
+                }
+            }
+        }
+        return input;
+    }
+
+    MattingModel::MattingModel(std::shared_ptr<ModelManager> manager, std::shared_ptr<SDBackendPool> backends)
+        : Model(std::move(manager)), backend_manager(std::move(backends)) {
+        params_placement_ = [this](const std::string& name) {
+            std::string error;
+            if (!backend_manager.init(params_.backend.c_str(), name.c_str(), nullptr, &error))
+                throw std::runtime_error(error);
+            params_.params_backend = name;
+            return true;
+        };
+    }
+
+    MattingModel::~MattingModel() {
+        if (runner) {
+            runner->runner_end();
+            set_weight_adapter(nullptr);
+        }
+        release_weights();
+    }
+
+    bool MattingModel::init(MattingParams params) {
+        params_ = std::move(params);
+        ModelLoader loader;
+        if (!loader.init_from_file(params_.path)) {
+            LOG_ERROR("failed to load matting model: '%s'", params_.path.c_str());
+            return false;
+        }
+        return build(std::move(loader));
+    }
+
+    bool MattingModel::build_variant(const Model& source, ModelLoader loader) {
+        params_ = static_cast<const MattingModel&>(source).params_;
+        return build(std::move(loader));
+    }
+
+    bool MattingModel::build(ModelLoader loader) {
+        std::string error;
+        if (!backend_manager.init(params_.backend.c_str(), params_.params_backend.c_str(), nullptr, &error)) {
+            LOG_ERROR("matting backend config failed: %s", error.c_str());
+            return false;
+        }
+        ggml_backend_t backend        = backend_manager.runtime_backend(SDBackendModule::MATTING);
+        ggml_backend_t params_backend = backend_manager.params_backend(SDBackendModule::MATTING);
+        if (backend == nullptr || params_backend == nullptr) {
+            LOG_ERROR("failed to initialize matting backend");
+            return false;
+        }
+
+        if (!model_weights->set_loader(std::move(loader)))
+            return false;
+        const auto& catalog = model_weights->loader();
+        runner              = std::make_shared<BEN3Runner>(backend, catalog.get_tensor_storage_map(), model_weights);
+        if (!runner || !runner->model || !runner->config.valid) {
+            LOG_ERROR("unsupported matting weights: '%s'", params_.path.c_str());
+            return false;
+        }
+        runner->set_linear_i8_enabled(params_.linear_i8);
+        runner->set_flash_attention_enabled(sd_backend_is(backend, "CUDA") || sd_backend_is(backend, "Vulkan"));
+        runner->set_conv2d_direct_enabled(!sd_backend_is_cpu(backend));
+
+        std::map<std::string, ggml_tensor*> tensors;
+        runner->get_param_tensors(tensors);
+        if (!model_weights->register_param_tensors(ModelComponent::Matting,
+                                                   std::move(tensors),
+                                                   backend_manager.params_backend_is_disk(SDBackendModule::MATTING)
+                                                       ? ModelManager::ResidencyMode::Disk
+                                                       : ModelManager::ResidencyMode::ParamBackend,
+                                                   backend,
+                                                   params_backend) ||
+            !model_weights->validate_registered_tensors()) {
+            LOG_ERROR("failed to register BEN3 tensors");
+            return false;
+        }
+        return load_weights_eagerly();
+    }
+
+    bool MattingModel::attach_loras() {
+        const auto mode = resolve_lora_mode(lora_mode(), model_weights->loader(), backend_manager, SDBackendModule::MATTING);
+        return prepare_loras(VERSION_COUNT, backend_manager, SDBackendModule::MATTING,
+                             n_threads, mode == LORA_APPLY_IMMEDIATELY);
+    }
+
+    void MattingModel::set_weight_adapter(const std::shared_ptr<WeightAdapter>& adapter) {
+        runner->set_weight_adapter(adapter);
+    }
+
+    sd::Image MattingModel::predict(sd::Image image, int input_size) {
+        const int patch = runner->config.patch_size;
+        if (input_size < patch || input_size > 4096)
+            throw std::runtime_error("input_size must be between " + std::to_string(patch) + " and 4096");
+        if (image.data == nullptr || image.width == 0 || image.height == 0 || image.channel == 0)
+            throw std::runtime_error("matting requires a non-empty image");
+        const int size = input_size / patch * patch;
+        if (size != input_size)
+            LOG_VERBOSE("matting: aligning input_size from %d to %d", input_size, size);
+
+        Model::ExecutionScope scope(*this);
+        scope.require_ready();
+        const int64_t t0      = ggml_time_ms();
+        sd::Tensor<float> raw = runner->compute(n_threads, make_ben3_input(image, size));
+        const int masks       = runner->config.num_masks;
+        const int64_t pixels  = int64_t(size) * size;
+        if (raw.empty() || raw.numel() != pixels * masks + masks)
+            throw std::runtime_error("BEN3 inference failed");
+
+        const float* scores = raw.data() + pixels * masks;
+        const int best      = int(std::max_element(scores, scores + masks) - scores);
+        sd::Tensor<float> alpha({size, size, 1, 1});
+        const float* logits = raw.data() + pixels * best;
+        for (int64_t i = 0; i < pixels; ++i)
+            alpha.data()[i] = 1.f / (1.f + std::exp(-logits[i]));
+        if (int(image.width) != size || int(image.height) != size)
+            alpha = sd::ops::interpolate(alpha, {int64_t(image.width), int64_t(image.height), 1, 1}, sd::ops::InterpolateMode::Bilinear, false, false);
+
+        sd::Image mask{image.width, image.height, 1, static_cast<uint8_t*>(malloc(size_t(image.width) * image.height))};
+        if (mask.data == nullptr)
+            throw std::runtime_error("matting mask allocation failed");
+        for (size_t i = 0; i < size_t(image.width) * image.height; ++i)
+            mask.data[i] = static_cast<uint8_t>(std::nearbyint(std::clamp(alpha.data()[i], 0.f, 1.f) * 255.f));
+        LOG_INFO("BEN3 matting: %ux%u at %dx%d, hypothesis %d of %d, %.2fs",
+                 image.width, image.height, size, size, best + 1, masks, (ggml_time_ms() - t0) / 1000.f);
+        return mask;
+    }
+
+}  // namespace sd::dgl::models

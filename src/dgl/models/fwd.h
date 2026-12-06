@@ -25,6 +25,8 @@ namespace sd::dgl::models {
     struct ImageUpscaler;
     struct ImageUpscalerParams;
     class LatentUpscaler;
+    struct MattingModel;
+    struct MattingParams;
     struct LoraBinding;
     struct LoraConfig;
     class LoraExecution;

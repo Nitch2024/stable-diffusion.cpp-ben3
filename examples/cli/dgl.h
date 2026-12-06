@@ -39,6 +39,13 @@ struct DGLModeParams {
             void* userdata,
             const sd_progress_options_t& progress,
             const LogCallbackRegistration& log_callback) const;
+    int run_source(std::string source,
+                   const SDContextParams& options,
+                   bool embed_metadata,
+                   sd_generation_progress_cb_t callback,
+                   void* userdata,
+                   const sd_progress_options_t& progress,
+                   const LogCallbackRegistration& log_callback) const;
 };
 
 #endif  // __EXAMPLES_CLI_DGL_H__

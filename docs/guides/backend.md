@@ -359,6 +359,7 @@ sd-cli -m model.safetensors -p "a cat" --flash-attn off
 | `photomaker` | PhotoMaker ID encoder and PhotoMaker LoRA | `photomaker`, `photomakerid`, `pmid`, `photo` |
 | `upscaler` | ESRGAN upscaler | `upscaler`, `esrgan`, `hires` |
 | `detector` | ADetailer YOLOv8 detector | `detector`, `adetailer`, `yolo` |
+| `matting` | BEN3 background removal | `matting`, `ben3` |
 
 `te` is the preferred module name for text encoders. `clip` is kept as an accepted alias because many existing commands and model names use CLIP terminology.
 

@@ -400,6 +400,23 @@ namespace sd::dgl {
             },
             {Kind::Detector},
             execute_load_detector);
+        registry["load_matting"] = model_loader(
+            SDBackendModule::MATTING,
+            {
+                model_path("path"),
+                backend_option("backend"),
+                backend_option("params_backend"),
+            },
+            {Kind::Matting},
+            execute_load_matting);
+        registry["matting::predict"] = make_operation(
+            {
+                required("model", Kind::Matting),
+                required("image", Kind::Tensor),
+                integer("size", 16, 4096, 1024),
+            },
+            {Kind::Tensor},
+            execute_matting_predict);
     }
 
     template <class T, class Load>
