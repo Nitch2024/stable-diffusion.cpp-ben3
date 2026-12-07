@@ -13,6 +13,52 @@ Diffusion model(SD,Flux,Wan,...) inference in pure C/C++
 ***Note that this project is under active development. \
 API and command-line option may change frequently.***
 
+## BEN3 fork
+
+This is a fork of [leejet/stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (branch `ben3`, based
+on upstream commit `825c96f`) that adds background removal. Two model families predict a foreground alpha mask and
+`sd-cli` writes the image as an RGBA cut-out; the architecture is detected from the weights.
+
+| Model | Weights (MIT) | Resolution | What it does |
+| --- | --- | --- | --- |
+| [BEN3](docs/models/ben3.md) | [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3) | 1024 | DINOv3 ViT-B/16 encoder, DPT decoder with three candidate masks |
+| [BiRefNet](docs/models/birefnet.md) | [ZhengPeng7/BiRefNet](https://huggingface.co/ZhengPeng7/BiRefNet) | 1024 | General background removal (Swin-L) |
+| BiRefNet_lite | [ZhengPeng7/BiRefNet_lite](https://huggingface.co/ZhengPeng7/BiRefNet_lite) | 1024 | Faster, smaller (Swin-T) |
+| BiRefNet-matting | [ZhengPeng7/BiRefNet-matting](https://huggingface.co/ZhengPeng7/BiRefNet-matting) | 1024 | Soft alpha for hair, fur and glass |
+| BiRefNet_dynamic | [ZhengPeng7/BiRefNet_dynamic](https://huggingface.co/ZhengPeng7/BiRefNet_dynamic) | 256-2304 | Trained at varying resolutions |
+| BiRefNet_HR / _HR-matting | [ZhengPeng7/BiRefNet_HR](https://huggingface.co/ZhengPeng7/BiRefNet_HR), [_HR-matting](https://huggingface.co/ZhengPeng7/BiRefNet_HR-matting) | 2048 | High-resolution general and matting |
+| BiRefNet_lite-2K | [ZhengPeng7/BiRefNet_lite-2K](https://huggingface.co/ZhengPeng7/BiRefNet_lite-2K) | 2560x1440 | Landscape 2K images |
+
+Download the weights into `models/matting` (uses `huggingface_hub` if installed, the Python standard library
+otherwise):
+
+```powershell
+python GetModelWeight.py --model ben3
+python GetModelWeight.py --model birefnet
+python GetModelWeight.py --model all
+```
+
+Remove a background from the command line (CPU or Vulkan builds):
+
+```powershell
+sd-cli -M remove_bg -m models/matting/BiRefNet.safetensors -i input.png -o cutout.png --mask-output mask.png
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--matting-size` | 1024 | Inference width (and height); use each model's training resolution, e.g. 2048 for BiRefNet_HR |
+| `--matting-height` | 0 | Inference height for non-square models (`1440` for BiRefNet_lite-2K); `0` = same as `--matting-size` |
+| `--mask-output` | none | Also save the grayscale alpha mask |
+| `--backend` | best GPU | Device for the model, e.g. `cpu` or `vulkan1` |
+
+Per image on an RTX 5070 Ti Laptop GPU (Vulkan) with the model loaded: BiRefNet_lite 0.25 s, BEN3 0.36 s,
+BiRefNet 0.54 s, BiRefNet_HR 2.2 s, using about 1.0-1.7 GB of VRAM at 1024 and 3-3.6 GB at 2048. In DGL scripts,
+`load_matting` and `matting::predict` expose the same options; see [BEN3](docs/models/ben3.md) and
+[BiRefNet](docs/models/birefnet.md). Windows builds are on the
+[releases page](https://github.com/Nitch2024/stable-diffusion.cpp-ben3/releases).
+
+BiRefNet's deformable convolutions have CPU and Vulkan kernels only; CUDA and Metal builds are untested.
+
 ## 🔥Important News
 
 * **2026/11/11** 🚀 stable-diffusion.cpp adds **Day-0 support for MiniMax-H3-Image**
