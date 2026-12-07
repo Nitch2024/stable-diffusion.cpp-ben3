@@ -69,7 +69,7 @@ Optional parameters are marked with `?`. Default values follow `=`. See [DGL syn
 | `math::product` | `items: i64 tensor or list<int>` | `int` |
 | `math::round` | `value: number` | `int` |
 | `math::sub` | `a: number`, `b: number` | `number` |
-| `matting::predict` | `model: matting`, `image: tensor`, `size?: int = 1024`, `height?: int = 0` | `tensor` |
+| `matting::predict` | `model: matting`, `image: tensor`, `size?: int = 1024`, `height?: int = 0`, `trimap?: tensor`, `refiner?: matting`, `trimap_radius?: int = 8` | `tensor` |
 | `media::read_metadata` | `path: string`, `format?: string = "text"`, `raw?: bool = false`, `brief?: bool = false`, `structural?: bool = false` | `string` |
 | `media::save` | `path: string`, `media: dict` | `void` |
 | `media::supported_formats` |  | `dict`<br>`audio: list<string>`<br>`image: list<string>`<br>`video: list<string>` |

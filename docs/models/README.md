@@ -120,6 +120,7 @@ model guide.
 
 - [BEN3](ben3.md)
 - [BiRefNet](birefnet.md)
+- [ViTMatte](vitmatte.md)
 
 ## LoRAs, adapters, and auxiliary models
 

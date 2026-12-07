@@ -35,6 +35,9 @@ background with [BEN3](../../docs/models/ben3.md) or
 RGBA image. `--mask-output FILE` also saves the alpha mask, `--matting-size` sets
 the inference resolution (default 1024), and `--matting-height` sets a different
 height for non-square variants such as BiRefNet_lite-2K.
+[ViTMatte](../../docs/models/vitmatte.md) uses the same mode with a grayscale
+`--trimap trimap.png` at the input image size. To refine a BEN3 or BiRefNet mask
+automatically, pass its weights with `-m` and add `--matting-refiner vitmatte.safetensors`.
 
 `--ref-video` accepts a frame directory or a video file. Directories retain
 filename order and 24 fps; files are decoded through DGL `video::load` at

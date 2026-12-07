@@ -33,7 +33,7 @@ when available and the Python standard library otherwise:
 ```sh
 python GetModelWeight.py --model birefnet          # models/matting/BiRefNet.safetensors
 python GetModelWeight.py --model birefnet-lite
-python GetModelWeight.py --model all               # BEN3 and every BiRefNet variant
+python GetModelWeight.py --model all               # all supported matting checkpoints
 ```
 
 Other names: `birefnet-matting`, `birefnet-dynamic`, `birefnet-hr`,

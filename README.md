@@ -16,10 +16,10 @@ API and command-line option may change frequently.***
 ## BEN3 fork
 
 This is a fork of [leejet/stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (branch `ben3`, based
-on upstream commit `825c96f`) that adds background removal. Two model families predict a foreground alpha mask and
-`sd-cli` writes the image as an RGBA cut-out; the architecture is detected from the weights.
+on upstream commit `825c96f`) that adds background removal. The CLI selects the matting model from
+the weights and writes an RGBA cutout with the predicted alpha mask.
 
-| Model | Weights (MIT) | Resolution | What it does |
+| Model | Weights | Resolution | What it does |
 | --- | --- | --- | --- |
 | [BEN3](docs/models/ben3.md) | [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3) | 1024 | DINOv3 ViT-B/16 encoder, DPT decoder with three candidate masks |
 | [BiRefNet](docs/models/birefnet.md) | [ZhengPeng7/BiRefNet](https://huggingface.co/ZhengPeng7/BiRefNet) | 1024 | General background removal (Swin-L) |
@@ -28,6 +28,7 @@ on upstream commit `825c96f`) that adds background removal. Two model families p
 | BiRefNet_dynamic | [ZhengPeng7/BiRefNet_dynamic](https://huggingface.co/ZhengPeng7/BiRefNet_dynamic) | 256-2304 | Trained at varying resolutions |
 | BiRefNet_HR / _HR-matting | [ZhengPeng7/BiRefNet_HR](https://huggingface.co/ZhengPeng7/BiRefNet_HR), [_HR-matting](https://huggingface.co/ZhengPeng7/BiRefNet_HR-matting) | 2048 | High-resolution general and matting |
 | BiRefNet_lite-2K | [ZhengPeng7/BiRefNet_lite-2K](https://huggingface.co/ZhengPeng7/BiRefNet_lite-2K) | 2560x1440 | Landscape 2K images |
+| [ViTMatte](docs/models/vitmatte.md) | [hustvl/ViTMatte-S](https://huggingface.co/hustvl/vitmatte-small-composition-1k) | Up to 1024×1024 by default | Trimap-guided alpha matting |
 
 Download the weights into `models/matting` (uses `huggingface_hub` if installed, the Python standard library
 otherwise):
@@ -35,6 +36,7 @@ otherwise):
 ```powershell
 python GetModelWeight.py --model ben3
 python GetModelWeight.py --model birefnet
+python GetModelWeight.py --model vitmatte-small-composition-1k
 python GetModelWeight.py --model all
 ```
 
@@ -48,13 +50,16 @@ sd-cli -M remove_bg -m models/matting/BiRefNet.safetensors -i input.png -o cutou
 | --- | --- | --- |
 | `--matting-size` | 1024 | Inference width (and height); use each model's training resolution, e.g. 2048 for BiRefNet_HR |
 | `--matting-height` | 0 | Inference height for non-square models (`1440` for BiRefNet_lite-2K); `0` = same as `--matting-size` |
+| `--trimap` | none | Grayscale trimap for standalone ViTMatte, at the input image size |
+| `--matting-refiner` | none | ViTMatte weights to automatically refine a BEN3 or BiRefNet mask |
+| `--trimap-radius` | 8 | Width of the automatic edge expansion on each side, in input image pixels |
 | `--mask-output` | none | Also save the grayscale alpha mask |
 | `--backend` | best GPU | Device for the model, e.g. `cpu` or `vulkan1` |
 
 Per image on an RTX 5070 Ti Laptop GPU (Vulkan) with the model loaded: BiRefNet_lite 0.25 s, BEN3 0.36 s,
 BiRefNet 0.54 s, BiRefNet_HR 2.2 s, using about 1.0-1.7 GB of VRAM at 1024 and 3-3.6 GB at 2048. In DGL scripts,
-`load_matting` and `matting::predict` expose the same options; see [BEN3](docs/models/ben3.md) and
-[BiRefNet](docs/models/birefnet.md). Windows builds are on the
+`load_matting` and `matting::predict` expose the same options; see [BEN3](docs/models/ben3.md),
+[BiRefNet](docs/models/birefnet.md), and [ViTMatte](docs/models/vitmatte.md). Windows builds are on the
 [releases page](https://github.com/Nitch2024/stable-diffusion.cpp-ben3/releases).
 
 BiRefNet's deformable convolutions have CPU and Vulkan kernels only; CUDA and Metal builds are untested.
@@ -152,6 +157,7 @@ BiRefNet's deformable convolutions have CPU and Vulkan kernels only; CUDA and Me
   - Faster and memory efficient latent decoding with [TAESD](./docs/models/taesd.md)
   - Upscale images with [ESRGAN or MoSR](./docs/models/esrgan.md) and [Kandinsky ImageSR 2.0](./docs/models/kandinsky_imagesr.md)
   - Remove image backgrounds with [BEN3](./docs/models/ben3.md) or [BiRefNet](./docs/models/birefnet.md)
+  - Refine a trimap with [ViTMatte](./docs/models/vitmatte.md)
 - Supported backends
   - CPU (AVX, AVX2 and AVX512 support for x86 architectures)
   - CUDA

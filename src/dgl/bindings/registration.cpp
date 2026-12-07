@@ -415,6 +415,9 @@ namespace sd::dgl {
                 required("image", Kind::Tensor),
                 integer("size", 16, 4096, 1024),
                 integer("height", 0, 4096, 0),
+                optional("trimap", Kind::Tensor),
+                optional("refiner", Kind::Matting),
+                integer("trimap_radius", 0, 256, 8),
             },
             {Kind::Tensor},
             execute_matting_predict);

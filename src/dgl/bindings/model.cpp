@@ -92,7 +92,16 @@ namespace sd::dgl {
         auto image = image_view(args.at("image"));
         if (int64_t(image.width) * image.height > 64 * 1024 * 1024)
             throw Error(SD_STATUS_OUT_OF_RANGE, "matting::predict requires an image of at most 64 megapixels");
-        auto mask = object<models::MattingModel>(args, "model")->predict(image, int(get_int(args, "size")), int(get_int(args, "height")));
+        auto model = object<models::MattingModel>(args, "model");
+        const int size = int(get_int(args, "size")), height = int(get_int(args, "height"));
+        const bool refine = args.count("refiner") != 0;
+        if (refine && args.count("trimap"))
+            throw std::runtime_error("matting::predict accepts either trimap or refiner");
+        auto trimap = args.count("trimap") ? image_view(args.at("trimap")) : sd::Image{};
+        auto mask = refine
+                        ? model->predict_refined(*object<models::MattingModel>(args, "refiner"), image,
+                                                 size, height, int(get_int(args, "trimap_radius")))
+                        : model->predict(image, size, height, trimap);
         std::unique_ptr<uint8_t, decltype(&free)> owner(mask.data, free);
         return Value::object(copy_image(mask));
     }

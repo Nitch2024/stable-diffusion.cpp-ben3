@@ -43,6 +43,9 @@ struct SDCliParams {
     std::string image_path;
     std::string metadata_format = "text";
     std::string mask_output_path;
+    std::string trimap_path;
+    std::string matting_refiner_path;
+    int trimap_radius = 8;
     int matting_size   = 1024;
     int matting_height = 0;
     DGLModeParams dgl;
@@ -85,6 +88,16 @@ struct SDCliParams {
              0,
              &mask_output_path},
             {"",
+             "--trimap",
+             "remove_bg mode: grayscale trimap for ViTMatte, with black background, gray unknown, and white foreground",
+             0,
+             &trimap_path},
+            {"",
+             "--matting-refiner",
+             "remove_bg mode: ViTMatte weights for automatic refinement of a BEN3 or BiRefNet mask",
+             0,
+             &matting_refiner_path},
+            {"",
              "--metadata-format",
              "metadata output format, one of [text, json] (default: text)",
              0,
@@ -104,12 +117,16 @@ struct SDCliParams {
         options.int_options = {
             {"",
              "--matting-size",
-             "remove_bg mode: inference width (and height unless --matting-height is set); BEN3 uses multiples of 16, BiRefNet multiples of 32 (default: 1024)",
+             "remove_bg mode: inference width (and height unless --matting-height is set); ViTMatte treats this as a maximum width (default: 1024)",
              &matting_size},
             {"",
              "--matting-height",
-             "remove_bg mode: inference height for non-square inputs such as BiRefNet_lite-2K (2560x1440); 0 = same as --matting-size (default: 0)",
+             "remove_bg mode: inference height (maximum for ViTMatte); 0 uses --matting-size (default: 0)",
              &matting_height},
+            {"",
+             "--trimap-radius",
+             "remove_bg mode: automatic trimap band radius in original image pixels (0-256, default: 8)",
+             &trimap_radius},
             {"",
              "--preview-interval",
              "preview interval: in each sampling pass, positive N updates every Nth denoiser step and -N previews only completed logical step N; 0 previews the final completed step of the first pass (base-resolution or high-noise). Default: 1",
@@ -626,7 +643,7 @@ var {
 fn main() {
     model = load_matting(model_path, backend = backend, params_backend = params_backend)
     image = image::load(input_path, channels = 3)
-    mask = matting::predict(model, image, size = size, height = height)
+    @PREDICT@
     cutout = tensor::concat([image, mask], axis = 0)
     image::save(output_path, cutout)
     @MASK@
@@ -634,6 +651,25 @@ fn main() {
 }
 )";
         std::string source = remove_bg_script;
+        const bool has_trimap = !cli_params.trimap_path.empty();
+        const bool refine = !cli_params.matting_refiner_path.empty();
+        if (has_trimap && refine) {
+            LOG_ERROR("--trimap and --matting-refiner are mutually exclusive");
+            return 1;
+        }
+        if (refine) {
+            source.insert(source.find("    size = 1024\n"), "    refiner_path = \"\"\n    radius = 8\n");
+            source.replace(source.find("@PREDICT@"), 9,
+                           "refiner = load_matting(refiner_path, backend = backend, params_backend = params_backend)\n"
+                           "    mask = matting::predict(model, image, size = size, height = height, refiner = refiner, trimap_radius = radius)");
+        } else {
+            source.replace(source.find("@PREDICT@"), 9,
+                       has_trimap ? "trimap = image::load(trimap_path, channels = 1)\n"
+                                    "    mask = matting::predict(model, image, size = size, height = height, trimap = trimap)"
+                                  : "mask = matting::predict(model, image, size = size, height = height)");
+        }
+        if (has_trimap)
+            source.insert(source.find("    size = 1024\n"), "    trimap_path = \"\"\n");
         source.replace(source.find("@MASK@"), 6, cli_params.mask_output_path.empty() ? "" : "image::save(mask_path, mask)");
         if (!cli_params.mask_output_path.empty())
             source.insert(source.find("    size = 1024\n"), "    mask_path = \"\"\n");
@@ -662,6 +698,12 @@ fn main() {
                            {"height", std::to_string(cli_params.matting_height)}};
         if (!cli_params.mask_output_path.empty())
             job.script_args.emplace("mask_path", cli_params.mask_output_path);
+        if (has_trimap)
+            job.script_args.emplace("trimap_path", cli_params.trimap_path);
+        if (refine) {
+            job.script_args.emplace("refiner_path", cli_params.matting_refiner_path);
+            job.script_args.emplace("radius", std::to_string(cli_params.trimap_radius));
+        }
         return job.run_source(std::move(source), ctx_params, false, nullptr, nullptr, progress_options, log_callback);
     }
 

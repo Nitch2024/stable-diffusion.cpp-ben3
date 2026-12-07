@@ -12,6 +12,7 @@
 #include "core/util.h"
 #include "model/matting/ben3.hpp"
 #include "model/matting/birefnet.hpp"
+#include "model/matting/vitmatte.hpp"
 #include "model_loader.h"
 #include "model_manager.h"
 
@@ -122,8 +123,7 @@ namespace sd::dgl::models {
         return input;
     }
 
-    // Matches PIL Image.resize(BILINEAR) on 8-bit RGB (antialiased when shrinking),
-    // which the BiRefNet reference preprocessing uses, then ImageNet normalization.
+    // Matches PIL Image.resize(BILINEAR) on 8-bit RGB, with antialiasing when shrinking.
     struct PilAxis {
         std::vector<int> start;
         std::vector<int> count;
@@ -176,7 +176,7 @@ namespace sd::dgl::models {
         return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
     }
 
-    static sd::Tensor<float> make_birefnet_input(const sd::Image& image, int out_w, int out_h) {
+    static sd::Tensor<float> make_pil_rgb_input(const sd::Image& image, int out_w, int out_h, bool imagenet = true) {
         static const float mean[3] = {0.485f, 0.456f, 0.406f};
         static const float stdv[3] = {0.229f, 0.224f, 0.225f};
         const int width            = static_cast<int>(image.width);
@@ -230,7 +230,9 @@ namespace sd::dgl::models {
                     } else {
                         value = mid[(static_cast<size_t>(y - row_first) * mid_w + x) * 3 + c];
                     }
-                    input.data()[(static_cast<size_t>(c) * out_h + y) * out_w + x] = (value / 255.f - mean[c]) / stdv[c];
+                    const float unit = value / 255.f;
+                    input.data()[(static_cast<size_t>(c) * out_h + y) * out_w + x] =
+                        imagenet ? (unit - mean[c]) / stdv[c] : (unit - 0.5f) / 0.5f;
                 }
             }
         }
@@ -249,11 +251,13 @@ namespace sd::dgl::models {
     }
 
     MattingModel::~MattingModel() {
-        if (ben3 || birefnet) {
+        if (ben3 || birefnet || vitmatte) {
             if (ben3)
                 ben3->runner_end();
             if (birefnet)
                 birefnet->runner_end();
+            if (vitmatte)
+                vitmatte->runner_end();
             set_weight_adapter(nullptr);
         }
         release_weights();
@@ -304,8 +308,11 @@ namespace sd::dgl::models {
         } else if (BiRefNetConfig::detect_from_weights(tensors_map).valid) {
             birefnet = std::make_shared<BiRefNetRunner>(backend, tensors_map, model_weights);
             configure(birefnet);
+        } else if (const int hidden = ViTMatteRunner::detect(tensors_map)) {
+            vitmatte = std::make_shared<ViTMatteRunner>(backend, tensors_map, model_weights, hidden);
+            configure(vitmatte);
         } else {
-            LOG_ERROR("unsupported matting weights (expected BEN3 or BiRefNet): '%s'", params_.path.c_str());
+            LOG_ERROR("unsupported matting weights (expected BEN3, BiRefNet, or ViTMatte): '%s'", params_.path.c_str());
             return false;
         }
         if (!model_weights->register_param_tensors(ModelComponent::Matting,
@@ -316,7 +323,7 @@ namespace sd::dgl::models {
                                                    backend,
                                                    params_backend) ||
             !model_weights->validate_registered_tensors()) {
-            LOG_ERROR("failed to register %s tensors", ben3 ? "BEN3" : "BiRefNet");
+            LOG_ERROR("failed to register matting tensors");
             return false;
         }
         return load_weights_eagerly();
@@ -333,6 +340,8 @@ namespace sd::dgl::models {
             ben3->set_weight_adapter(adapter);
         if (birefnet)
             birefnet->set_weight_adapter(adapter);
+        if (vitmatte)
+            vitmatte->set_weight_adapter(adapter);
     }
 
     static sd::Image alpha_to_mask(const sd::Image& image, sd::Tensor<float> alpha, int width, int height) {
@@ -346,7 +355,57 @@ namespace sd::dgl::models {
         return mask;
     }
 
-    sd::Image MattingModel::predict(sd::Image image, int input_size, int input_height) {
+    static sd::Image predict_vitmatte(ViTMatteRunner& runner, int threads, const sd::Image& image,
+                                     const sd::Image& trimap, int max_width, int max_height) {
+        if (trimap.data == nullptr || trimap.channel != 1 ||
+            trimap.width != image.width || trimap.height != image.height)
+            throw std::runtime_error("ViTMatte requires a one-channel trimap the same size as the image");
+        const double scale = std::min({1.0, double(max_width) / image.width, double(max_height) / image.height});
+        const int width = std::max(1, int(std::round(image.width * scale)));
+        const int height = std::max(1, int(std::round(image.height * scale)));
+        const int padded_w = (width + 31) / 32 * 32, padded_h = (height + 31) / 32 * 32;
+        if (int64_t(padded_w) * padded_h > 1024 * 1024)
+            throw std::runtime_error("ViTMatte supports at most 1,048,576 padded pixels; reduce --matting-size or --matting-height");
+
+        const auto rgb = make_pil_rgb_input(image, width, height, false);
+        sd::Tensor<float> input({padded_w, padded_h, 4, 1});
+        std::fill_n(input.data(), input.numel(), 0.f);
+        const int64_t plane = int64_t(padded_w) * padded_h;
+        for (int y = 0; y < height; ++y) {
+            for (int c = 0; c < 3; ++c)
+                std::copy_n(rgb.data() + (int64_t(c) * height + y) * width, width,
+                            input.data() + c * plane + int64_t(y) * padded_w);
+            const auto sy = ((2 * int64_t(y) + 1) * image.height) / (2 * height);
+            for (int x = 0; x < width; ++x) {
+                const auto sx = ((2 * int64_t(x) + 1) * image.width) / (2 * width);
+                const auto value = trimap.data[sy * image.width + sx];
+                input.data()[3 * plane + int64_t(y) * padded_w + x] =
+                    value == 0 ? 0.f : value == 255 ? 1.f : 128.f / 255.f;
+            }
+        }
+
+        const int64_t t0 = ggml_time_ms();
+        const auto logits = runner.compute(threads, input);
+        if (logits.empty() || logits.numel() != plane)
+            throw std::runtime_error("ViTMatte inference failed");
+        sd::Tensor<float> alpha({width, height, 1, 1});
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const float logit = logits.data()[int64_t(y) * padded_w + x];
+                alpha.data()[int64_t(y) * width + x] = 1.f / (1.f + std::exp(-logit));
+            }
+        }
+        auto mask = alpha_to_mask(image, std::move(alpha), width, height);
+        for (size_t i = 0; i < size_t(image.width) * image.height; ++i) {
+            if (trimap.data[i] == 0 || trimap.data[i] == 255)
+                mask.data[i] = trimap.data[i];
+        }
+        LOG_INFO("ViTMatte matting: %ux%u at %dx%d, %.2fs",
+                 image.width, image.height, padded_w, padded_h, (ggml_time_ms() - t0) / 1000.f);
+        return mask;
+    }
+
+    sd::Image MattingModel::predict(sd::Image image, int input_size, int input_height, sd::Image trimap) {
         const int patch = ben3 ? ben3->config.patch_size : 32;
         if (input_height <= 0)
             input_height = input_size;
@@ -354,6 +413,15 @@ namespace sd::dgl::models {
             throw std::runtime_error("input size must be between " + std::to_string(patch) + " and 4096");
         if (image.data == nullptr || image.width == 0 || image.height == 0 || image.channel == 0)
             throw std::runtime_error("matting requires a non-empty image");
+        if (vitmatte) {
+            Model::ExecutionScope scope(*this);
+            scope.require_ready();
+            return predict_vitmatte(*vitmatte, n_threads, image, trimap, input_size, input_height);
+        }
+
+        if (trimap.data != nullptr)
+            throw std::runtime_error("a trimap requires ViTMatte weights");
+
         const int width  = input_size / patch * patch;
         const int height = input_height / patch * patch;
         if (width != input_size || height != input_height)
@@ -366,7 +434,7 @@ namespace sd::dgl::models {
         sd::Tensor<float> alpha({width, height, 1, 1});
 
         if (birefnet) {
-            sd::Tensor<float> raw = birefnet->compute(n_threads, make_birefnet_input(image, width, height));
+            sd::Tensor<float> raw = birefnet->compute(n_threads, make_pil_rgb_input(image, width, height));
             if (raw.empty() || raw.numel() != pixels)
                 throw std::runtime_error("BiRefNet inference failed");
             for (int64_t i = 0; i < pixels; ++i)
@@ -393,6 +461,44 @@ namespace sd::dgl::models {
         LOG_INFO("BEN3 matting: %ux%u at %dx%d, hypothesis %d of %d, %.2fs",
                  image.width, image.height, width, height, best + 1, masks, (ggml_time_ms() - t0) / 1000.f);
         return mask;
+    }
+
+    // Apply the square erosion and dilation as two separable sliding windows.
+    static void trimap_pass(const uint8_t* input, uint8_t* output, int lines, int length,
+                            size_t line_stride, size_t pixel_stride, int radius) {
+        for (int line = 0; line < lines; ++line) {
+            const size_t base = size_t(line) * line_stride;
+            int possible = 0, uncertain = 0;
+            auto update = [&](int pixel, int delta) {
+                const uint8_t value = input[base + size_t(pixel) * pixel_stride];
+                possible += value > 20 ? delta : 0;
+                uncertain += value < 235 ? delta : 0;
+            };
+            for (int i = 0; i < std::min(radius, length); ++i)
+                update(i, 1);
+            for (int i = 0; i < length; ++i) {
+                if (i + radius < length)
+                    update(i + radius, 1);
+                output[base + size_t(i) * pixel_stride] = uncertain == 0 ? 255 : possible > 0 ? 128 : 0;
+                if (i >= radius)
+                    update(i - radius, -1);
+            }
+        }
+    }
+
+    sd::Image MattingModel::predict_refined(MattingModel& refiner, sd::Image image, int input_size, int height, int radius) {
+        if (!refiner.vitmatte)
+            throw std::runtime_error("matting refinement requires ViTMatte refiner weights");
+        if (vitmatte)
+            throw std::runtime_error("matting refinement requires BEN3 or BiRefNet coarse weights");
+
+        auto coarse = predict(image, input_size, height);
+        std::unique_ptr<uint8_t, decltype(&free)> owner(coarse.data, free);
+        const size_t pixels = size_t(coarse.width) * coarse.height;
+        std::vector<uint8_t> horizontal(pixels), trimap(pixels);
+        trimap_pass(coarse.data, horizontal.data(), int(coarse.height), int(coarse.width), coarse.width, 1, radius);
+        trimap_pass(horizontal.data(), trimap.data(), int(coarse.width), int(coarse.height), 1, coarse.width, radius);
+        return refiner.predict(image, 1024, 0, {coarse.width, coarse.height, 1, trimap.data()});
     }
 
 }  // namespace sd::dgl::models

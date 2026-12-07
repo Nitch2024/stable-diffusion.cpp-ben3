@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download background-removal weights for stable-diffusion.cpp (sd-cli -M remove_bg).
 
-Models (all MIT licensed):
+Models:
   ben3                 PramaLLC/BEN3                    ben3.pth (+ ben3.safetensors)   1024
   birefnet             ZhengPeng7/BiRefNet              BiRefNet.safetensors            1024
   birefnet-lite        ZhengPeng7/BiRefNet_lite         BiRefNet_lite.safetensors       1024
@@ -11,7 +11,13 @@ Models (all MIT licensed):
   birefnet-hr-matting  ZhengPeng7/BiRefNet_HR-matting   BiRefNet_HR-matting.safetensors 2048
   birefnet-lite-2k     ZhengPeng7/BiRefNet_lite-2K      BiRefNet_lite-2K.safetensors    2560x1440
 
-The last column is the resolution each model was trained for; pass it to sd-cli with
+  vitmatte-small-composition-1k   hustvl/vitmatte-small-composition-1k   ViTMatte-small-composition-1k.safetensors
+  vitmatte-small-distinctions-646  hustvl/vitmatte-small-distinctions-646  ViTMatte-small-distinctions-646.safetensors
+  vitmatte-base-composition-1k    hustvl/vitmatte-base-composition-1k    ViTMatte-base-composition-1k.bin
+  vitmatte-base-distinctions-646   hustvl/vitmatte-base-distinctions-646   ViTMatte-base-distinctions-646.safetensors
+
+ViTMatte requires --trimap and uses the image dimensions within the inference bounds.
+For BEN3 and BiRefNet, the last column lists each model's inference resolution; pass it to sd-cli with
 --matting-size (and --matting-height for 2560x1440).
 
 Files go to --dir (default: ./models/matting). Uses huggingface_hub when it is
@@ -43,6 +49,10 @@ MODELS = {
     "birefnet-hr": ("ZhengPeng7/BiRefNet_HR", "model.safetensors", "BiRefNet_HR.safetensors", 444473596),
     "birefnet-hr-matting": ("ZhengPeng7/BiRefNet_HR-matting", "model.safetensors", "BiRefNet_HR-matting.safetensors", 444473596),
     "birefnet-lite-2k": ("ZhengPeng7/BiRefNet_lite-2K", "model.safetensors", "BiRefNet_lite-2K.safetensors", 177634392),
+    "vitmatte-small-composition-1k": ("hustvl/vitmatte-small-composition-1k", "model.safetensors", "ViTMatte-small-composition-1k.safetensors", 103294572),
+    "vitmatte-small-distinctions-646": ("hustvl/vitmatte-small-distinctions-646", "model.safetensors", "ViTMatte-small-distinctions-646.safetensors", 103294572),
+    "vitmatte-base-composition-1k": ("hustvl/vitmatte-base-composition-1k", "pytorch_model.bin", "ViTMatte-base-composition-1k.bin", 386836309),
+    "vitmatte-base-distinctions-646": ("hustvl/vitmatte-base-distinctions-646", "model.safetensors", "ViTMatte-base-distinctions-646.safetensors", 386782180),
 }
 
 
