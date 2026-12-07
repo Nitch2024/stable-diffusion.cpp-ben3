@@ -19,8 +19,11 @@ torch and safetensors are installed. It uses `huggingface_hub` when available
 and the Python standard library otherwise:
 
 ```sh
-python GetModelWeight.py --dir models/matting
+python GetModelWeight.py --model ben3 --dir models/matting
 ```
+
+The same script downloads [BiRefNet](birefnet.md) weights, which use the same
+`remove_bg` mode.
 
 The checkpoint loads directly as `.pth`. To store it as Safetensors, drop the
 BatchNorm `num_batches_tracked` counters and save the remaining tensors
@@ -100,8 +103,9 @@ Write the cut-out as PNG or WebP to keep its alpha channel.
 | `--matting-size` | `size` | `1024` | Square resolution the image is resized to for inference; rounded down to a multiple of 16. The model was trained at 1024. |
 | `--mask-output` | — | none | Also save the alpha mask as a grayscale image. |
 
-Place the model on a specific device with the `matting` backend module, for
-example `--backend matting=cpu`. See the [backend guide](../guides/backend.md).
+Place the model on a specific device with `--backend`, for example
+`--backend cpu` or `--backend matting=vulkan1`. Without it the best available
+GPU is chosen. See the [backend guide](../guides/backend.md).
 
 ## Notes and limitations
 

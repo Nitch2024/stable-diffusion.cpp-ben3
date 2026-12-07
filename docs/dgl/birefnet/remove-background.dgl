@@ -1,0 +1,24 @@
+# version: 0.0.0
+# docs/models/birefnet.md — remove an image background
+
+var {
+    model_path = "../models/matting/BiRefNet.safetensors"
+
+    input_path = "input.png"
+    output_path = "cutout.png"
+    mask_path = "mask.png"
+
+    # BiRefNet_HR*: 2048. BiRefNet_lite-2K: size = 2560, height = 1440.
+    size = 1024
+    height = 0
+}
+
+fn main() {
+    model = load_matting(model_path)
+    image = image::load(input_path, channels = 3)
+    mask = matting::predict(model, image, size = size, height = height)
+    cutout = tensor::concat([image, mask], axis = 0)
+    image::save(output_path, cutout)
+    image::save(mask_path, mask)
+    return { image = cutout, mask = mask }
+}

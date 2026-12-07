@@ -152,6 +152,52 @@ bool sd_ggml_rope_describe(const ggml_tensor* node) {
            std::memcmp(output.ne, node->ne, sizeof(output.ne)) == 0;
 }
 
+static bool deform_im2col_infer(ggml_tensor* const* inputs, int count, const void* attributes, ggml_ext_tensor_desc* out) {
+    if (count != 3 || !attributes)
+        return false;
+    for (int i = 0; i < count; ++i) {
+        if (!inputs[i] || inputs[i]->type != GGML_TYPE_F32 || inputs[i]->ne[3] != 1)
+            return false;
+        for (int d = 0; d < GGML_MAX_DIMS; ++d) {
+            if (inputs[i]->nb[d] % sizeof(float))
+                return false;
+        }
+    }
+    SDDeformIm2ColParams p;
+    std::memcpy(&p, attributes, sizeof(p));
+    const auto* x      = inputs[0];
+    const auto* offset = inputs[1];
+    const auto* mask   = inputs[2];
+    const int64_t taps = int64_t(p.kernel_h) * p.kernel_w;
+    if (p.kernel_h <= 0 || p.kernel_w <= 0 || p.pad_h < 0 || p.pad_w < 0 || p.row0 < 0 ||
+        offset->ne[2] != 2 * taps || mask->ne[2] != taps || mask->ne[0] != offset->ne[0] || mask->ne[1] != offset->ne[1] ||
+        x->ne[0] <= 0 || x->ne[1] <= 0 || x->ne[2] <= 0)
+        return false;
+    *out = {GGML_TYPE_F32, {x->ne[2] * taps, offset->ne[0], offset->ne[1], 1}};
+    return true;
+}
+
+ggml_ext_op_t sd_ggml_deform_im2col_op() {
+    static const auto op = [] {
+        const ggml_ext_op_desc desc = {GGML_EXT_ABI_VERSION, "sd.deform_im2col.v1", sizeof(SDDeformIm2ColParams), deform_im2col_infer};
+        auto result                 = ggml_ext_register_op(&desc);
+        GGML_ASSERT(result);
+        return result;
+    }();
+    return op;
+}
+
+bool sd_ggml_deform_im2col_describe(const ggml_tensor* node, SDDeformIm2ColParams* params) {
+    if (!node || ggml_ext_op_get(node) != sd_ggml_deform_im2col_op() || !ggml_is_contiguous(node) || node->src[3])
+        return false;
+    const auto* attributes = ggml_ext_op_attributes(node);
+    ggml_ext_tensor_desc out;
+    if (!deform_im2col_infer(node->src, 3, attributes, &out) || node->type != out.type || std::memcmp(out.ne, node->ne, sizeof(out.ne)) != 0)
+        return false;
+    std::memcpy(params, attributes, sizeof(*params));
+    return true;
+}
+
 static bool vae_pad_3d_infer(ggml_tensor* const* inputs, int count, const void* attributes, ggml_ext_tensor_desc* out) {
     if (count != 1 || !attributes || !inputs[0] || inputs[0]->type != GGML_TYPE_F32 || !ggml_is_contiguous(inputs[0]))
         return false;

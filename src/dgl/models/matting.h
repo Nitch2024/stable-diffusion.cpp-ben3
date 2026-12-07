@@ -10,6 +10,7 @@
 #include "stable-diffusion.h"
 
 struct BEN3Runner;
+struct BiRefNetRunner;
 
 namespace sd::dgl::models {
 
@@ -20,17 +21,19 @@ namespace sd::dgl::models {
         bool linear_i8 = false;
     };
 
-    // Foreground matting with BEN3. predict() returns a one-channel U8 alpha mask
-    // at the input image size.
+    // Foreground matting with BEN3 or BiRefNet (picked from the weights). predict()
+    // returns a one-channel U8 alpha mask at the input image size.
     struct MattingModel final : public Model {
         SDBackendManager backend_manager;
-        std::shared_ptr<BEN3Runner> runner;
+        std::shared_ptr<BEN3Runner> ben3;
+        std::shared_ptr<BiRefNetRunner> birefnet;
 
         MattingModel(std::shared_ptr<ModelManager> manager, std::shared_ptr<SDBackendPool> backends);
         ~MattingModel() override;
 
         bool init(MattingParams params);
-        sd::Image predict(sd::Image image, int input_size);
+        // height <= 0 uses input_size for both sides.
+        sd::Image predict(sd::Image image, int input_size, int height = 0);
 
     private:
         MattingParams params_;

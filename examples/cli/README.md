@@ -30,9 +30,11 @@ upscaling use explicit DGL workflows. Their former native CLI options and the
 [model and component guides](../../docs/models/README.md) for scripts.
 
 `-M remove_bg -m ben3.safetensors -i input.png -o cutout.png` removes an image
-background with [BEN3](../../docs/models/ben3.md) and writes an RGBA image.
-`--mask-output FILE` also saves the alpha mask, and `--matting-size` sets the
-inference resolution (default 1024).
+background with [BEN3](../../docs/models/ben3.md) or
+[BiRefNet](../../docs/models/birefnet.md) (picked from the weights) and writes an
+RGBA image. `--mask-output FILE` also saves the alpha mask, `--matting-size` sets
+the inference resolution (default 1024), and `--matting-height` sets a different
+height for non-square variants such as BiRefNet_lite-2K.
 
 `--ref-video` accepts a frame directory or a video file. Directories retain
 filename order and 24 fps; files are decoded through DGL `video::load` at

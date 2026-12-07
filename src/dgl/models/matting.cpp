@@ -11,6 +11,7 @@
 
 #include "core/util.h"
 #include "model/matting/ben3.hpp"
+#include "model/matting/birefnet.hpp"
 #include "model_loader.h"
 #include "model_manager.h"
 
@@ -121,6 +122,121 @@ namespace sd::dgl::models {
         return input;
     }
 
+    // Matches PIL Image.resize(BILINEAR) on 8-bit RGB (antialiased when shrinking),
+    // which the BiRefNet reference preprocessing uses, then ImageNet normalization.
+    struct PilAxis {
+        std::vector<int> start;
+        std::vector<int> count;
+        std::vector<int> weight;  // taps entries per output sample
+        int taps = 0;
+    };
+
+    static constexpr int pil_precision_bits = 32 - 8 - 2;
+
+    static PilAxis pil_bilinear_axis(int source, int target) {
+        PilAxis axis;
+        const double scale       = static_cast<double>(source) / target;
+        const double filterscale = std::max(scale, 1.0);
+        const double support     = 1.0 * filterscale;
+        axis.taps                = static_cast<int>(std::ceil(support)) * 2 + 1;
+        axis.start.resize(target);
+        axis.count.resize(target);
+        axis.weight.assign(static_cast<size_t>(target) * axis.taps, 0);
+        std::vector<double> k(static_cast<size_t>(axis.taps));
+        const double ss = 1.0 / filterscale;
+        for (int xx = 0; xx < target; ++xx) {
+            const double center = (xx + 0.5) * scale;
+            int xmin            = static_cast<int>(center - support + 0.5);
+            if (xmin < 0)
+                xmin = 0;
+            int xmax = static_cast<int>(center + support + 0.5);
+            if (xmax > source)
+                xmax = source;
+            xmax -= xmin;
+            double ww = 0.0;
+            for (int x = 0; x < xmax; ++x) {
+                double t = (x + xmin - center + 0.5) * ss;
+                t        = t < 0 ? -t : t;
+                k[x]     = t < 1.0 ? 1.0 - t : 0.0;
+                ww += k[x];
+            }
+            for (int x = 0; x < xmax; ++x) {
+                const double v = ww != 0.0 ? k[x] / ww : k[x];
+                axis.weight[static_cast<size_t>(xx) * axis.taps + x] =
+                    static_cast<int>(v * (1 << pil_precision_bits) + (v < 0 ? -0.5 : 0.5));
+            }
+            axis.start[xx] = xmin;
+            axis.count[xx] = xmax;
+        }
+        return axis;
+    }
+
+    static inline uint8_t pil_clip8(int64_t v) {
+        v >>= pil_precision_bits;
+        return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+    }
+
+    static sd::Tensor<float> make_birefnet_input(const sd::Image& image, int out_w, int out_h) {
+        static const float mean[3] = {0.485f, 0.456f, 0.406f};
+        static const float stdv[3] = {0.229f, 0.224f, 0.225f};
+        const int width            = static_cast<int>(image.width);
+        const int height           = static_cast<int>(image.height);
+        const int channels         = static_cast<int>(image.channel);
+        auto pixel                 = [&](int x, int y, int c) -> int {
+            return image.data[(static_cast<size_t>(y) * width + x) * channels + (channels < 3 ? 0 : c)];
+        };
+        // Horizontal pass first (only the rows the vertical pass reads), as PIL does.
+        const bool do_h  = out_w != width;
+        const bool do_v  = out_h != height;
+        const auto horiz = pil_bilinear_axis(width, out_w);
+        const auto vert  = pil_bilinear_axis(height, out_h);
+        int row_first = 0, row_last = height;
+        if (do_v) {
+            row_first = vert.start[0];
+            row_last  = vert.start[out_h - 1] + vert.count[out_h - 1];
+        }
+        const int mid_w = do_h ? out_w : width;
+        std::vector<uint8_t> mid(static_cast<size_t>(row_last - row_first) * mid_w * 3);
+        for (int y = row_first; y < row_last; ++y) {
+            for (int x = 0; x < mid_w; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    uint8_t value;
+                    if (do_h) {
+                        int64_t acc     = int64_t(1) << (pil_precision_bits - 1);
+                        const int* w    = horiz.weight.data() + static_cast<size_t>(x) * horiz.taps;
+                        const int start = horiz.start[x];
+                        for (int t = 0; t < horiz.count[x]; ++t)
+                            acc += int64_t(pixel(start + t, y, c)) * w[t];
+                        value = pil_clip8(acc);
+                    } else {
+                        value = static_cast<uint8_t>(pixel(x, y, c));
+                    }
+                    mid[(static_cast<size_t>(y - row_first) * mid_w + x) * 3 + c] = value;
+                }
+            }
+        }
+        sd::Tensor<float> input({out_w, out_h, 3, 1});
+        for (int y = 0; y < out_h; ++y) {
+            for (int x = 0; x < out_w; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    uint8_t value;
+                    if (do_v) {
+                        int64_t acc     = int64_t(1) << (pil_precision_bits - 1);
+                        const int* w    = vert.weight.data() + static_cast<size_t>(y) * vert.taps;
+                        const int start = vert.start[y];
+                        for (int t = 0; t < vert.count[y]; ++t)
+                            acc += int64_t(mid[(static_cast<size_t>(start + t - row_first) * mid_w + x) * 3 + c]) * w[t];
+                        value = pil_clip8(acc);
+                    } else {
+                        value = mid[(static_cast<size_t>(y - row_first) * mid_w + x) * 3 + c];
+                    }
+                    input.data()[(static_cast<size_t>(c) * out_h + y) * out_w + x] = (value / 255.f - mean[c]) / stdv[c];
+                }
+            }
+        }
+        return input;
+    }
+
     MattingModel::MattingModel(std::shared_ptr<ModelManager> manager, std::shared_ptr<SDBackendPool> backends)
         : Model(std::move(manager)), backend_manager(std::move(backends)) {
         params_placement_ = [this](const std::string& name) {
@@ -133,8 +249,11 @@ namespace sd::dgl::models {
     }
 
     MattingModel::~MattingModel() {
-        if (runner) {
-            runner->runner_end();
+        if (ben3 || birefnet) {
+            if (ben3)
+                ben3->runner_end();
+            if (birefnet)
+                birefnet->runner_end();
             set_weight_adapter(nullptr);
         }
         release_weights();
@@ -171,17 +290,24 @@ namespace sd::dgl::models {
         if (!model_weights->set_loader(std::move(loader)))
             return false;
         const auto& catalog = model_weights->loader();
-        runner              = std::make_shared<BEN3Runner>(backend, catalog.get_tensor_storage_map(), model_weights);
-        if (!runner || !runner->model || !runner->config.valid) {
-            LOG_ERROR("unsupported matting weights: '%s'", params_.path.c_str());
+        const auto& tensors_map = catalog.get_tensor_storage_map();
+        std::map<std::string, ggml_tensor*> tensors;
+        auto configure = [&](auto& runner) {
+            runner->set_linear_i8_enabled(params_.linear_i8);
+            runner->set_flash_attention_enabled(sd_backend_is(backend, "CUDA") || sd_backend_is(backend, "Vulkan"));
+            runner->set_conv2d_direct_enabled(!sd_backend_is_cpu(backend));
+            runner->get_param_tensors(tensors);
+        };
+        if (BEN3Config::detect_from_weights(tensors_map).valid) {
+            ben3 = std::make_shared<BEN3Runner>(backend, tensors_map, model_weights);
+            configure(ben3);
+        } else if (BiRefNetConfig::detect_from_weights(tensors_map).valid) {
+            birefnet = std::make_shared<BiRefNetRunner>(backend, tensors_map, model_weights);
+            configure(birefnet);
+        } else {
+            LOG_ERROR("unsupported matting weights (expected BEN3 or BiRefNet): '%s'", params_.path.c_str());
             return false;
         }
-        runner->set_linear_i8_enabled(params_.linear_i8);
-        runner->set_flash_attention_enabled(sd_backend_is(backend, "CUDA") || sd_backend_is(backend, "Vulkan"));
-        runner->set_conv2d_direct_enabled(!sd_backend_is_cpu(backend));
-
-        std::map<std::string, ggml_tensor*> tensors;
-        runner->get_param_tensors(tensors);
         if (!model_weights->register_param_tensors(ModelComponent::Matting,
                                                    std::move(tensors),
                                                    backend_manager.params_backend_is_disk(SDBackendModule::MATTING)
@@ -190,7 +316,7 @@ namespace sd::dgl::models {
                                                    backend,
                                                    params_backend) ||
             !model_weights->validate_registered_tensors()) {
-            LOG_ERROR("failed to register BEN3 tensors");
+            LOG_ERROR("failed to register %s tensors", ben3 ? "BEN3" : "BiRefNet");
             return false;
         }
         return load_weights_eagerly();
@@ -203,44 +329,69 @@ namespace sd::dgl::models {
     }
 
     void MattingModel::set_weight_adapter(const std::shared_ptr<WeightAdapter>& adapter) {
-        runner->set_weight_adapter(adapter);
+        if (ben3)
+            ben3->set_weight_adapter(adapter);
+        if (birefnet)
+            birefnet->set_weight_adapter(adapter);
     }
 
-    sd::Image MattingModel::predict(sd::Image image, int input_size) {
-        const int patch = runner->config.patch_size;
-        if (input_size < patch || input_size > 4096)
-            throw std::runtime_error("input_size must be between " + std::to_string(patch) + " and 4096");
-        if (image.data == nullptr || image.width == 0 || image.height == 0 || image.channel == 0)
-            throw std::runtime_error("matting requires a non-empty image");
-        const int size = input_size / patch * patch;
-        if (size != input_size)
-            LOG_VERBOSE("matting: aligning input_size from %d to %d", input_size, size);
-
-        Model::ExecutionScope scope(*this);
-        scope.require_ready();
-        const int64_t t0      = ggml_time_ms();
-        sd::Tensor<float> raw = runner->compute(n_threads, make_ben3_input(image, size));
-        const int masks       = runner->config.num_masks;
-        const int64_t pixels  = int64_t(size) * size;
-        if (raw.empty() || raw.numel() != pixels * masks + masks)
-            throw std::runtime_error("BEN3 inference failed");
-
-        const float* scores = raw.data() + pixels * masks;
-        const int best      = int(std::max_element(scores, scores + masks) - scores);
-        sd::Tensor<float> alpha({size, size, 1, 1});
-        const float* logits = raw.data() + pixels * best;
-        for (int64_t i = 0; i < pixels; ++i)
-            alpha.data()[i] = 1.f / (1.f + std::exp(-logits[i]));
-        if (int(image.width) != size || int(image.height) != size)
+    static sd::Image alpha_to_mask(const sd::Image& image, sd::Tensor<float> alpha, int width, int height) {
+        if (int(image.width) != width || int(image.height) != height)
             alpha = sd::ops::interpolate(alpha, {int64_t(image.width), int64_t(image.height), 1, 1}, sd::ops::InterpolateMode::Bilinear, false, false);
-
         sd::Image mask{image.width, image.height, 1, static_cast<uint8_t*>(malloc(size_t(image.width) * image.height))};
         if (mask.data == nullptr)
             throw std::runtime_error("matting mask allocation failed");
         for (size_t i = 0; i < size_t(image.width) * image.height; ++i)
             mask.data[i] = static_cast<uint8_t>(std::nearbyint(std::clamp(alpha.data()[i], 0.f, 1.f) * 255.f));
+        return mask;
+    }
+
+    sd::Image MattingModel::predict(sd::Image image, int input_size, int input_height) {
+        const int patch = ben3 ? ben3->config.patch_size : 32;
+        if (input_height <= 0)
+            input_height = input_size;
+        if (input_size < patch || input_size > 4096 || input_height < patch || input_height > 4096)
+            throw std::runtime_error("input size must be between " + std::to_string(patch) + " and 4096");
+        if (image.data == nullptr || image.width == 0 || image.height == 0 || image.channel == 0)
+            throw std::runtime_error("matting requires a non-empty image");
+        const int width  = input_size / patch * patch;
+        const int height = input_height / patch * patch;
+        if (width != input_size || height != input_height)
+            LOG_VERBOSE("matting: aligning input size from %dx%d to %dx%d", input_size, input_height, width, height);
+
+        Model::ExecutionScope scope(*this);
+        scope.require_ready();
+        const int64_t t0     = ggml_time_ms();
+        const int64_t pixels = int64_t(width) * height;
+        sd::Tensor<float> alpha({width, height, 1, 1});
+
+        if (birefnet) {
+            sd::Tensor<float> raw = birefnet->compute(n_threads, make_birefnet_input(image, width, height));
+            if (raw.empty() || raw.numel() != pixels)
+                throw std::runtime_error("BiRefNet inference failed");
+            for (int64_t i = 0; i < pixels; ++i)
+                alpha.data()[i] = 1.f / (1.f + std::exp(-raw.data()[i]));
+            auto mask = alpha_to_mask(image, std::move(alpha), width, height);
+            LOG_INFO("BiRefNet matting: %ux%u at %dx%d, %.2fs",
+                     image.width, image.height, width, height, (ggml_time_ms() - t0) / 1000.f);
+            return mask;
+        }
+
+        if (width != height)
+            throw std::runtime_error("BEN3 requires a square input size");
+        sd::Tensor<float> raw = ben3->compute(n_threads, make_ben3_input(image, width));
+        const int masks       = ben3->config.num_masks;
+        if (raw.empty() || raw.numel() != pixels * masks + masks)
+            throw std::runtime_error("BEN3 inference failed");
+
+        const float* scores = raw.data() + pixels * masks;
+        const int best      = int(std::max_element(scores, scores + masks) - scores);
+        const float* logits = raw.data() + pixels * best;
+        for (int64_t i = 0; i < pixels; ++i)
+            alpha.data()[i] = 1.f / (1.f + std::exp(-logits[i]));
+        auto mask = alpha_to_mask(image, std::move(alpha), width, height);
         LOG_INFO("BEN3 matting: %ux%u at %dx%d, hypothesis %d of %d, %.2fs",
-                 image.width, image.height, size, size, best + 1, masks, (ggml_time_ms() - t0) / 1000.f);
+                 image.width, image.height, width, height, best + 1, masks, (ggml_time_ms() - t0) / 1000.f);
         return mask;
     }
 

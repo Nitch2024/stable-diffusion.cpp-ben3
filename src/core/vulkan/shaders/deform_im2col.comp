@@ -1,0 +1,78 @@
+#version 450
+
+// Modulated deformable im2col (torchvision deform_conv2d sampling). One
+// invocation per (output pixel, kernel tap); loops over input channels.
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer X {
+    float x[];
+};
+layout(binding = 1) readonly buffer O {
+    float offset[];
+};
+layout(binding = 2) readonly buffer M {
+    float mask[];
+};
+layout(binding = 3) writeonly buffer D {
+    float dst[];
+};
+layout(push_constant) uniform Parameters {
+    uint width, height, channels, out_width, rows;
+    uint kernel_w, taps, row0;
+    int pad_h, pad_w;
+    uint x_stride[3], offset_stride[3], mask_stride[3];
+    uint offsets[4];
+    uint count;
+}
+p;
+
+void main() {
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint i     = group * 256 + gl_LocalInvocationID.x;
+    if (i >= p.count) {
+        return;
+    }
+    uint k     = i % p.taps;
+    uint pixel = i / p.taps;
+    uint ox    = pixel % p.out_width;
+    uint row   = pixel / p.out_width;
+    uint ky    = k / p.kernel_w;
+    uint kx    = k % p.kernel_w;
+
+    uint oi  = p.offsets[1] + ox * p.offset_stride[0] + row * p.offset_stride[1];
+    float y  = float(int(p.row0 + row) - p.pad_h + int(ky)) + offset[oi + (2 * k) * p.offset_stride[2]];
+    float xf = float(int(ox) - p.pad_w + int(kx)) + offset[oi + (2 * k + 1) * p.offset_stride[2]];
+    float m  = mask[p.offsets[2] + ox * p.mask_stride[0] + row * p.mask_stride[1] + k * p.mask_stride[2]];
+
+    uint out_base = p.offsets[3] + pixel * p.channels * p.taps + k;
+    if (y <= -1.0 || y >= float(p.height) || xf <= -1.0 || xf >= float(p.width)) {
+        for (uint c = 0; c < p.channels; ++c) {
+            dst[out_base + c * p.taps] = 0.0;
+        }
+        return;
+    }
+    int y0   = int(floor(y));
+    int x0   = int(floor(xf));
+    int y1   = y0 + 1;
+    int x1   = x0 + 1;
+    float ly = y - float(y0);
+    float lx = xf - float(x0);
+    float hy = 1.0 - ly;
+    float hx = 1.0 - lx;
+    bool v00 = y0 >= 0 && x0 >= 0;
+    bool v01 = y0 >= 0 && x1 <= int(p.width) - 1;
+    bool v10 = y1 <= int(p.height) - 1 && x0 >= 0;
+    bool v11 = y1 <= int(p.height) - 1 && x1 <= int(p.width) - 1;
+    float w00 = v00 ? hy * hx : 0.0;
+    float w01 = v01 ? hy * lx : 0.0;
+    float w10 = v10 ? ly * hx : 0.0;
+    float w11 = v11 ? ly * lx : 0.0;
+    uint i00  = v00 ? uint(x0) * p.x_stride[0] + uint(y0) * p.x_stride[1] : 0;
+    uint i01  = v01 ? uint(x1) * p.x_stride[0] + uint(y0) * p.x_stride[1] : 0;
+    uint i10  = v10 ? uint(x0) * p.x_stride[0] + uint(y1) * p.x_stride[1] : 0;
+    uint i11  = v11 ? uint(x1) * p.x_stride[0] + uint(y1) * p.x_stride[1] : 0;
+    for (uint c = 0; c < p.channels; ++c) {
+        uint base = p.offsets[0] + c * p.x_stride[2];
+        float v   = w00 * x[base + i00] + w01 * x[base + i01] + w10 * x[base + i10] + w11 * x[base + i11];
+        dst[out_base + c * p.taps] = m * v;
+    }
+}

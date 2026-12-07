@@ -107,6 +107,7 @@ and [NumPy tensor files](../dgl.md#tensor-files).
 | --- | --- |
 | [ADetailer](../models/adetailer.md) | [Refine an existing image](adetailer/adetailer-existing-image.dgl) · [Generate and refine](adetailer/adetailer-generated-image.dgl) |
 | [BEN3](../models/ben3.md) | [Remove an image background](ben3/remove-background.dgl) |
+| [BiRefNet](../models/birefnet.md) | [Remove an image background](birefnet/remove-background.dgl) |
 | [ESRGAN and MoSR](../models/esrgan.md) | [Generate and upscale](esrgan/sd1-5-txt2img-esrgan.dgl) · [Upscale an image](esrgan/realesrgan-x4plus-anime-6b-upscale.dgl) |
 | [IP-Adapter](../models/ip_adapter.md) | [SD 1.5 Classic](ip_adapter/ip-adapter-sd1-5.dgl) · [SDXL Classic](ip_adapter/ip-adapter-sdxl.dgl) · [SD 1.5 Plus](ip_adapter/ip-adapter-plus-sd1-5.dgl) · [SDXL with ControlNet](ip_adapter/ip-adapter-sdxl-controlnet.dgl) |
 | [Kandinsky ImageSR 2.0](../models/kandinsky_imagesr.md) | [Upscale an image at 2× or 4×](kandinsky_imagesr/upscale.dgl) |

@@ -43,7 +43,8 @@ struct SDCliParams {
     std::string image_path;
     std::string metadata_format = "text";
     std::string mask_output_path;
-    int matting_size = 1024;
+    int matting_size   = 1024;
+    int matting_height = 0;
     DGLModeParams dgl;
 
     sd_log_level_t log_level = SD_LOG_INFO;
@@ -103,8 +104,12 @@ struct SDCliParams {
         options.int_options = {
             {"",
              "--matting-size",
-             "remove_bg mode: square inference resolution, a multiple of 16 (default: 1024)",
+             "remove_bg mode: inference width (and height unless --matting-height is set); BEN3 uses multiples of 16, BiRefNet multiples of 32 (default: 1024)",
              &matting_size},
+            {"",
+             "--matting-height",
+             "remove_bg mode: inference height for non-square inputs such as BiRefNet_lite-2K (2560x1440); 0 = same as --matting-size (default: 0)",
+             &matting_height},
             {"",
              "--preview-interval",
              "preview interval: in each sampling pass, positive N updates every Nth denoiser step and -N previews only completed logical step N; 0 previews the final completed step of the first pass (base-resolution or high-noise). Default: 1",
@@ -613,12 +618,15 @@ var {
     input_path = ""
     output_path = ""
     size = 1024
+    height = 0
+    backend = ""
+    params_backend = ""
 }
 
 fn main() {
-    model = load_matting(model_path)
+    model = load_matting(model_path, backend = backend, params_backend = params_backend)
     image = image::load(input_path, channels = 3)
-    mask = matting::predict(model, image, size = size)
+    mask = matting::predict(model, image, size = size, height = height)
     cutout = tensor::concat([image, mask], axis = 0)
     image::save(output_path, cutout)
     @MASK@
@@ -629,11 +637,29 @@ fn main() {
         source.replace(source.find("@MASK@"), 6, cli_params.mask_output_path.empty() ? "" : "image::save(mask_path, mask)");
         if (!cli_params.mask_output_path.empty())
             source.insert(source.find("    size = 1024\n"), "    mask_path = \"\"\n");
+        // --backend / --params-backend: a plain device, or the "matting=" (or "ben3=") entry of a list.
+        auto matting_device = [](const std::string& spec) {
+            if (spec.find_first_of("=,") == std::string::npos)
+                return spec;
+            size_t start = 0;
+            while (start <= spec.size()) {
+                const size_t end = std::min(spec.find(',', start), spec.size());
+                const auto item  = spec.substr(start, end - start);
+                const auto eq    = item.find('=');
+                if (eq != std::string::npos && (item.substr(0, eq) == "matting" || item.substr(0, eq) == "ben3"))
+                    return item.substr(eq + 1);
+                start = end + 1;
+            }
+            return std::string();
+        };
         DGLModeParams job;
-        job.script_args = {{"model_path", ctx_params.model_path},
+        job.script_args = {{"backend", matting_device(ctx_params.backend.value_or(""))},
+                           {"params_backend", matting_device(ctx_params.params_backend.value_or(""))},
+                           {"model_path", ctx_params.model_path},
                            {"input_path", gen_params.init_image_path},
                            {"output_path", cli_params.output_path},
-                           {"size", std::to_string(cli_params.matting_size)}};
+                           {"size", std::to_string(cli_params.matting_size)},
+                           {"height", std::to_string(cli_params.matting_height)}};
         if (!cli_params.mask_output_path.empty())
             job.script_args.emplace("mask_path", cli_params.mask_output_path);
         return job.run_source(std::move(source), ctx_params, false, nullptr, nullptr, progress_options, log_callback);

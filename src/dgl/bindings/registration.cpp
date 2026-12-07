@@ -414,6 +414,7 @@ namespace sd::dgl {
                 required("model", Kind::Matting),
                 required("image", Kind::Tensor),
                 integer("size", 16, 4096, 1024),
+                integer("height", 0, 4096, 0),
             },
             {Kind::Tensor},
             execute_matting_predict);

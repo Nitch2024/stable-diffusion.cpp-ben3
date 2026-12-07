@@ -56,7 +56,7 @@ inline const char* model_component_name(ModelComponent component) {
         case ModelComponent::Detector:
             return "YOLOv8";
         case ModelComponent::Matting:
-            return "BEN3";
+            return "Matting";
         case ModelComponent::LatentUpsampler:
             return "Latent upscaler";
         case ModelComponent::AnimateDiff:

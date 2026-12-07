@@ -17,6 +17,22 @@ size_t sd_ggml_modulate_workspace_size(const ggml_tensor* node);
 
 ggml_ext_op_t sd_ggml_rope_op();
 
+// Modulated deformable im2col (DCNv2, torchvision deform_conv2d semantics, stride 1,
+// one offset group). Inputs: x [W, H, C, 1], offset [OW, rows, 2*K, 1] with (dy, dx)
+// pairs per kernel tap, mask [OW, rows, K, 1]. Output rows start at output row row0.
+// Output [C*K, OW, rows, 1] f32 with ne0 index c*K + ky*kw + kx, ready for mul_mat
+// against a weight reshaped to [C*K, OC].
+struct SDDeformIm2ColParams {
+    int32_t kernel_h;
+    int32_t kernel_w;
+    int32_t pad_h;
+    int32_t pad_w;
+    int32_t row0;
+};
+
+ggml_ext_op_t sd_ggml_deform_im2col_op();
+bool sd_ggml_deform_im2col_describe(const ggml_tensor* node, SDDeformIm2ColParams* params);
+
 bool sd_ggml_rope_describe(const ggml_tensor* node);
 
 struct SDVAEPad3DParams {

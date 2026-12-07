@@ -119,6 +119,7 @@ model guide.
 ## Background removal
 
 - [BEN3](ben3.md)
+- [BiRefNet](birefnet.md)
 
 ## LoRAs, adapters, and auxiliary models
 

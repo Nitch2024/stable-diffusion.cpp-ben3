@@ -92,7 +92,7 @@ namespace sd::dgl {
         auto image = image_view(args.at("image"));
         if (int64_t(image.width) * image.height > 64 * 1024 * 1024)
             throw Error(SD_STATUS_OUT_OF_RANGE, "matting::predict requires an image of at most 64 megapixels");
-        auto mask = object<models::MattingModel>(args, "model")->predict(image, int(get_int(args, "size")));
+        auto mask = object<models::MattingModel>(args, "model")->predict(image, int(get_int(args, "size")), int(get_int(args, "height")));
         std::unique_ptr<uint8_t, decltype(&free)> owner(mask.data, free);
         return Value::object(copy_image(mask));
     }
